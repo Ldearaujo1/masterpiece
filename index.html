@@ -272,7 +272,8 @@ function tapAt(x,y){
   if(gx<0||gy<0||gx>=W||gy>=H)return;
   const r=m.comp[gy*W+gx];if(filled[r])return;
   const c=m.rc[r];
-  if(c!==sel){toast(`That space is number ${c+1}`);const b=$('sw'+c);if(b){b.classList.remove('nudge');void b.offsetWidth;b.classList.add('nudge');b.scrollIntoView({inline:'center',block:'nearest',behavior:RM?'auto':'smooth'})}return}
+  /* any numbered space fills with its own color; the palette switches to that color */
+  if(c!==sel){filled[r]=1;select(c);filled[r]=0}
   filled[r]=1;left[c]--;paintRegion(r);flush();store();
   navigator.vibrate?.(8);
   if(left.every(v=>v===0)){updPal();req();finish(true);return}

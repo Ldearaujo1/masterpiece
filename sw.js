@@ -1,5 +1,5 @@
 /* Offline support: keeps the app, paintings and fonts on the phone after the first visit. */
-const V='mm-v1';
+const V='mm-v2';
 const CORE=['./','index.html','engine.js','manifest.webmanifest','icons/icon-180.png','icons/icon-192.png',
   ...[1,2,3,4,5,6,7,8,9].flatMap(n=>[`data/c${n}.json`,`pics/c${n}.jpg`])];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(CORE)).then(()=>self.skipWaiting()))});
