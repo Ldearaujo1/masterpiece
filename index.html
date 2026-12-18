@@ -192,8 +192,16 @@ const fillCv=document.createElement('canvas'),fx=fillCv.getContext('2d');let img
 const selCv=document.createElement('canvas'),sx=selCv.getContext('2d');let simg=null;
 const ocv=document.createElement('canvas'),ox=ocv.getContext('2d');
 const cache={};
+let geoDirty=true,fillPath=null,selPath=null,stripe=null;
+function stripePat(){if(stripe)return stripe;const c=document.createElement('canvas');c.width=c.height=32;const x=c.getContext('2d');
+  x.fillStyle='rgb(205,209,215)';x.fillRect(0,0,32,32);x.fillStyle='rgb(150,154,160)';
+  for(let k=-32;k<64;k+=32){x.beginPath();x.moveTo(k,0);x.lineTo(k+16,0);x.lineTo(k+16-32,32);x.lineTo(k-32,32);x.closePath();x.fill()}
+  stripe=cx.createPattern(c,'repeat');stripe.setTransform(new DOMMatrix().scale(1/8));return stripe}
+function geoPaths(){if(!geoDirty&&fillPath)return;geoDirty=false;fillPath=new Path2D();selPath=new Path2D();
+  for(let r=0;r<m.k;r++){if(filled[r])fillPath.addPath(m.reg[r]);else if(m.rc[r]===sel)selPath.addPath(m.reg[r])}}
 
 function paintRegion(r){
+  geoDirty=true;
   const d=img.data,e=simg.data,c=m.rc[r],f=filled[r],hl=!f&&c===sel&&revealA<1;
   for(let j=m.start[r];j<m.start[r+1];j++){const i=m.pix[j],o=i*4;
     d[o+3]=f?255:0;
@@ -209,12 +217,13 @@ function render(){
   cx.setTransform(dpr*s,0,0,dpr*s,dpr*tx,dpr*ty);
   cx.shadowColor='rgba(0,0,0,.22)';cx.shadowBlur=16*dpr;cx.fillStyle='#fff';cx.fillRect(0,0,W,H);cx.shadowColor='transparent';cx.shadowBlur=0;
   /* unpainted areas stay plain white: 1. stripes on the chosen number, 2. space borders */
-  if(revealA<1){cx.imageSmoothingEnabled=false;cx.globalAlpha=.6*(1-revealA);cx.drawImage(selCv,0,0);
+  if(m.reg)geoPaths();
+  if(revealA<1){cx.imageSmoothingEnabled=false;cx.globalAlpha=.6*(1-revealA);if(m.reg){cx.fillStyle=stripePat();cx.fill(selPath)}else cx.drawImage(selCv,0,0);
     cx.globalAlpha=1-revealA;cx.lineWidth=1/s;cx.strokeStyle='#9aa0a8';cx.stroke(m.path);cx.globalAlpha=1}
   /* 4. the illustrated art, shown only inside painted spaces */
   const dw=cv.width,dh=cv.height;if(ocv.width!==dw||ocv.height!==dh){ocv.width=dw;ocv.height=dh}
   ox.globalCompositeOperation='source-over';ox.setTransform(1,0,0,1,0,0);ox.clearRect(0,0,dw,dh);
-  ox.setTransform(dpr*s,0,0,dpr*s,dpr*tx,dpr*ty);ox.imageSmoothingEnabled=s<3;ox.drawImage(fillCv,0,0);
+  ox.setTransform(dpr*s,0,0,dpr*s,dpr*tx,dpr*ty);if(m.reg){if(revealA>=1)ox.fillRect(0,0,W,H);else{ox.fillStyle='#000';ox.fill(fillPath);ox.lineWidth=1.2/s;ox.lineJoin='round';ox.strokeStyle='#000';ox.stroke(fillPath)}}else{ox.imageSmoothingEnabled=s<3;ox.drawImage(fillCv,0,0)}
   ox.globalCompositeOperation='source-in';ox.imageSmoothingEnabled=true;ox.imageSmoothingQuality='high';ox.drawImage(m.p.el,0,0,W,H);
   ox.globalCompositeOperation='source-over';
   cx.setTransform(1,0,0,1,0,0);cx.drawImage(ocv,0,0);cx.setTransform(dpr*s,0,0,dpr*s,dpr*tx,dpr*ty);
@@ -300,6 +309,71 @@ function finish(anim){
   requestAnimationFrame(step);
 }
 
+/* Smooth borders: trace every border between two spaces as one chain of grid corners,
+   round off the stair-steps, and build a smooth outline for each space from those shared chains,
+   so neighbouring spaces still meet exactly. */
+const SMOOTH=!/[?&]smooth=0/.test(location.search);
+function smoothGeo(comp,K){
+  const W1=W+1,L=(x,y)=>x<0||y<0||x>=W||y>=H?-1:comp[y*W+x];
+  const vB=(x,y)=>y>=0&&y<H&&L(x-1,y)!==L(x,y), hB=(x,y)=>x>=0&&x<W&&L(x,y-1)!==L(x,y);
+  const deg=new Uint8Array(W1*(H+1));
+  for(let y=0;y<=H;y++)for(let x=0;x<=W;x++)deg[y*W1+x]=vB(x,y)+vB(x,y-1)+hB(x,y)+hB(x-1,y);
+  const fixedP=i=>deg[i]>2||i===0||i===W||i===H*W1||i===H*W1+W;
+  const vis=new Uint8Array(2*W1*(H+1));
+  const eid=(x,y,dx,dy)=>dx?2*((y*W1)+Math.min(x,x+dx))+1:2*(Math.min(y,y+dy)*W1+x);
+  const nb=(x,y)=>{const o=[];if(vB(x,y))o.push([0,1]);if(vB(x,y-1))o.push([0,-1]);if(hB(x,y))o.push([1,0]);if(hB(x-1,y))o.push([-1,0]);return o};
+  const chains=[];
+  function walk(x,y,dx,dy){const pts=[x,y],sx=x,sy=y;
+    for(;;){vis[eid(x,y,dx,dy)]=1;x+=dx;y+=dy;pts.push(x,y);
+      const i=y*W1+x;if(fixedP(i)||(x===sx&&y===sy))break;
+      const n=nb(x,y).find(([ex,ey])=>!(ex===-dx&&ey===-dy)&&!vis[eid(x,y,ex,ey)]);if(!n)break;[dx,dy]=n}
+    const r=L(Math.floor(pts[0]+(pts[2]-pts[0])/2-(pts[3]-pts[1])/2),Math.floor(pts[1]+(pts[3]-pts[1])/2+(pts[2]-pts[0])/2));
+    const q=L(Math.floor(pts[0]+(pts[2]-pts[0])/2+(pts[3]-pts[1])/2),Math.floor(pts[1]+(pts[3]-pts[1])/2-(pts[2]-pts[0])/2));
+    const closed=pts[0]===pts[pts.length-2]&&pts[1]===pts[pts.length-1]&&!fixedP(pts[1]*W1+pts[0]);
+    chains.push({pts:sm(pts,closed),a:r,b:q,s:pts[1]*W1+pts[0],e:y*W1+x,closed})}
+  for(let y=0;y<=H;y++)for(let x=0;x<=W;x++){const i=y*W1+x;if(!deg[i]||!fixedP(i))continue;
+    for(const [dx,dy] of nb(x,y))if(!vis[eid(x,y,dx,dy)])walk(x,y,dx,dy)}
+  for(let y=0;y<=H;y++)for(let x=0;x<=W;x++){if(!deg[y*W1+x])continue;for(const [dx,dy] of nb(x,y))if(!vis[eid(x,y,dx,dy)])walk(x,y,dx,dy)}
+  /* one outline drawing for all borders */
+  const outline=new Path2D();
+  for(const c of chains){const p=c.pts;outline.moveTo(p[0],p[1]);for(let i=2;i<p.length;i+=2)outline.lineTo(p[i],p[i+1]);if(c.closed)outline.closePath()}
+  /* each space's own shape, from the chains around it, all running the same way round */
+  const per=Array.from({length:K},()=>[]);
+  for(const c of chains){if(c.a>=0)per[c.a].push({c,rev:false});if(c.b>=0)per[c.b].push({c,rev:true})}
+  const reg=per.map(list=>{const P=new Path2D(),open=new Map();
+    for(const it of list){const c=it.c;if(c.closed){const p=c.pts,n=p.length/2;P.moveTo(p[0],p[1]);for(let i=1;i<n;i++){const j=it.rev?n-1-i:i;P.lineTo(p[2*j],p[2*j+1])}P.closePath();continue}
+      const st=it.rev?c.e:c.s;(open.get(st)||open.set(st,[]).get(st)).push(it)}
+    const used=new Set();
+    for(const [,arr] of open)for(const it0 of arr){if(used.has(it0))continue;let it=it0,startId=it.rev?it.c.e:it.c.s;let firstPt=true;
+      for(let guard=0;guard<100000&&it&&!used.has(it);guard++){used.add(it);const p=it.c.pts,n=p.length/2;
+        for(let i=0;i<n;i++){const j=it.rev?n-1-i:i;if(firstPt){P.moveTo(p[2*j],p[2*j+1]);firstPt=false}else if(i>0)P.lineTo(p[2*j],p[2*j+1])}
+        const end=it.rev?it.c.s:it.c.e;if(end===startId)break;it=(open.get(end)||[]).find(z=>!used.has(z))}
+      P.closePath()}
+    return P});
+  return {outline,reg};
+}
+/* round off stair-steps: corner midpoints, drop points on straight runs, then two passes of corner cutting */
+function sm(pts,closed){
+  let n=pts.length/2;if(n<3)return pts;
+  let q=[];if(closed){for(let i=0;i<n-1;i++)q.push((pts[2*i]+pts[2*i+2])/2,(pts[2*i+1]+pts[2*i+3])/2)}
+  else{q.push(pts[0],pts[1]);for(let i=0;i<n-1;i++)q.push((pts[2*i]+pts[2*i+2])/2,(pts[2*i+1]+pts[2*i+3])/2);q.push(pts[2*n-2],pts[2*n-1])}
+  if(!closed)q=dp(q,.35);
+  for(let it=0;it<2;it++){const m2=q.length/2,o=[];if(!closed)o.push(q[0],q[1]);
+    const last=closed?m2:m2-1;
+    for(let i=0;i<last;i++){const j=(i+1)%m2,ax=q[2*i],ay=q[2*i+1],bx=q[2*j],by=q[2*j+1];
+      if(!closed&&i===0)o.push(.5*ax+.5*bx,.5*ay+.5*by);
+      else if(!closed&&i===last-1)o.push(.5*ax+.5*bx,.5*ay+.5*by);
+      else o.push(.75*ax+.25*bx,.75*ay+.25*by,.25*ax+.75*bx,.25*ay+.75*by)}
+    if(!closed)o.push(q[2*m2-2],q[2*m2-1]);q=o}
+  if(closed)q.push(q[0],q[1]);
+  return q;
+}
+function dp(q,eps){const n=q.length/2;if(n<3)return q;const keep=new Uint8Array(n);keep[0]=keep[n-1]=1;const st=[[0,n-1]];
+  while(st.length){const [a,b]=st.pop();const ax=q[2*a],ay=q[2*a+1],bx=q[2*b],by=q[2*b+1],dx=bx-ax,dy=by-ay,l=Math.hypot(dx,dy)||1;let md=0,mi=-1;
+    for(let i=a+1;i<b;i++){const d=Math.abs((q[2*i]-ax)*dy-(q[2*i+1]-ay)*dx)/l;if(d>md){md=d;mi=i}}
+    if(md>eps){keep[mi]=1;st.push([a,mi],[mi,b])}}
+  const o=[];for(let i=0;i<n;i++)if(keep[i])o.push(q[2*i],q[2*i+1]);return o}
+
 /* a kit file holds each space's outline (as runs along the rows) and its color number */
 function prep(j,p){
   const k=j.k,comp=new Int32Array(N);let i=0;for(let q=0;q<j.runs.length;q+=2){comp.fill(j.runs[q],i,i+j.runs[q+1]);i+=j.runs[q+1]}
@@ -311,8 +385,9 @@ function prep(j,p){
   for(let x=1;x<W;x++){let y0=-1;for(let y=0;y<=H;y++){const e=y<H&&comp[y*W+x]!==comp[y*W+x-1];if(e&&y0<0)y0=y;if(!e&&y0>=0){path.moveTo(x,y0);path.lineTo(x,y);y0=-1}}}
   for(let y=1;y<H;y++){let x0=-1;for(let x=0;x<=W;x++){const e=x<W&&comp[y*W+x]!==comp[(y-1)*W+x];if(e&&x0<0)x0=x;if(!e&&x0>=0){path.moveTo(x0,y);path.lineTo(x,y);x0=-1}}}
   path.rect(0,0,W,H);
+  const geo=SMOOTH?smoothGeo(comp,k):null;
   const vp=j.pal.map(h=>vivid(h)),rgb=vp.map(h=>hex2(h));
-  return {p,k,comp,start,pix,rc,pal:vp,lx,ly,fs,path,sig:j.sig,rgb};
+  return {p,k,comp,start,pix,rc,pal:vp,lx,ly,fs,path:geo?geo.outline:path,reg:geo?.reg,sig:j.sig,rgb};
 }
 let openTok=0;
 async function open(p){
